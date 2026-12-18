@@ -68,7 +68,7 @@ claude-header p{margin:0;color:var(--mute);font-size:14px;flex:1}
       <button id="exp" class="go" disabled>Télécharger le PDF</button>
       <button id="expSel" disabled>PDF de la sélection</button>
       <button id="toWord" disabled>En Word (.docx)</button>
-      <label class="fld" style="margin-right:6px">Word <select id="wmode"><option value="edit">modifiable</option><option value="img">identique (images)</option></select></label>
+      <label class="fld" style="margin-right:6px">Word <select id="wmode"><option value="edit">automatique</option><option value="exact">fidèle et modifiable</option><option value="flow">texte fluide</option><option value="img">identique (images)</option></select></label>
       <button id="toJpg" disabled>En images JPG</button>
       <button id="zip" disabled>1 page = 1 PDF (.zip)</button>
     </div>
@@ -1049,9 +1049,59 @@ function imageSection(P, data) {
   };
 }
 
+
+/* Mise en page fidèle : fond sans texte + texte modifiable positionné au même endroit */
+async function pageCanvasNoText(page, scale) {
+  const vp = page.getViewport({ scale }), c = document.createElement('canvas');
+  c.width = Math.ceil(vp.width); c.height = Math.ceil(vp.height);
+  const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+  g.fillText = () => {}; g.strokeText = () => {};
+  await page.render({ canvasContext: g, viewport: vp }).promise;
+  return c;
+}
+function segmentsOf(P) {
+  const segs = [];
+  for (const L of P.lines) {
+    let cur = null;
+    for (const it of L.items) {
+      const wall = cur && P.vR.some(v => v.x > cur.right - 1 && v.x < it.x + 1 && v.y0 < it.y && v.y1 > it.y - it.sz * .7);
+      const gap = cur ? it.x - cur.right : 0;
+      if (!cur || wall || gap > Math.max(1.6 * it.sz, 10)) {
+        cur = { x: it.x, y: it.y, sz: it.sz, right: it.x + it.w, runs: [] };
+        segs.push(cur);
+      } else if (gap > .18 * it.sz && cur.runs.length && !/\s$/.test(cur.runs[cur.runs.length - 1].text) && !/^\s/.test(it.s)) cur.runs[cur.runs.length - 1].text += ' ';
+      const last = cur.runs[cur.runs.length - 1];
+      if (last && last.b === it.b && last.i === it.i && Math.abs(last.sz - it.sz) < .3 && last.f === it.f) last.text += it.s;
+      else cur.runs.push({ text: it.s, b: it.b, i: it.i, sz: it.sz, f: it.f });
+      cur.right = Math.max(cur.right, it.x + it.w); cur.sz = Math.max(cur.sz, it.sz); cur.y = Math.max(cur.y, it.y);
+    }
+  }
+  return segs;
+}
+function exactSection(P, bg) {
+  const { Paragraph, TextRun, ImageRun, PageOrientation, FrameAnchorType, LineRuleType } = docx;
+  const tw = v => Math.max(0, Math.round(v * 20)), land = P.W > P.H;
+  const kids = [new Paragraph({ spacing: { before: 0, after: 0, line: 20, lineRule: LineRuleType.EXACT }, children: [new ImageRun({ data: bg, transformation: { width: P.W * 96 / 72, height: P.H * 96 / 72 },
+    floating: { horizontalPosition: { relative: docx.HorizontalPositionRelativeFrom.PAGE, offset: 0 }, verticalPosition: { relative: docx.VerticalPositionRelativeFrom.PAGE, offset: 0 },
+      wrap: { type: docx.TextWrappingType.NONE }, behindDocument: true } })] })];
+  for (const g of segmentsOf(P)) {
+    const lh = g.sz * 1.17, w = Math.min(P.W - g.x, (g.right - g.x) * 1.2 + 10);
+    kids.push(new Paragraph({
+      frame: { type: 'absolute', position: { x: tw(g.x), y: tw(g.y - g.sz * .93) }, width: tw(w), height: tw(lh), rule: 'atLeast',
+        anchor: { horizontal: FrameAnchorType.PAGE, vertical: FrameAnchorType.PAGE }, space: { horizontal: 0, vertical: 0 } },
+      spacing: { before: 0, after: 0, line: tw(lh), lineRule: LineRuleType.EXACT },
+      children: g.runs.map(r => new TextRun({ text: r.text, bold: r.b, italics: r.i, size: Math.max(2, Math.round(r.sz * 2)), font: r.f }))
+    }));
+  }
+  return {
+    properties: { page: { size: { width: tw(Math.min(P.W, P.H)), height: tw(Math.max(P.W, P.H)), orientation: land ? PageOrientation.LANDSCAPE : PageOrientation.PORTRAIT }, margin: { top: 0, bottom: 0, left: 0, right: 0, header: 0, footer: 0 } } },
+    children: kids
+  };
+}
+
 $('#toWord').addEventListener('click', e => run(e.currentTarget, async () => {
   await lib('docx');
-  const exact = $('#wmode').value === 'img', doc = await finalDoc({}), sections = [];
+  const mode = $('#wmode').value, exact = mode === 'img', doc = await finalDoc({}), sections = [];
   let scans = 0;
   for (let i = 1; i <= doc.numPages; i++) {
     say(`Analyse de la page ${i}/${doc.numPages}…`);
@@ -1059,6 +1109,9 @@ $('#toWord').addEventListener('click', e => run(e.currentTarget, async () => {
     if (exact) { sections.push(imageSection({ W: vp.width, H: vp.height }, await pngBytes(await pageCanvas(page, 1.6)))); continue; }
     const P = await readPage(page);
     if (!P.lines.length) { scans++; sections.push(imageSection(P, await pngBytes(await pageCanvas(page, 1.6)))); continue; }
+    if (mode === 'exact' || (mode === 'edit' && P.hR.length + P.vR.length >= 16)) {
+      sections.push(exactSection(P, await pngBytes(await pageCanvasNoText(page, 2)))); continue;
+    }
     const crops = [];
     if (P.imgs.length) {
       const k = 2.5, c = await pageCanvas(page, k);
