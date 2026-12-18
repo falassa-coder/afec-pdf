@@ -44,6 +44,7 @@ claude-header p{margin:0;color:var(--mute);font-size:14px;flex:1}
 .out h2{margin:0;font-size:15px;color:var(--mute);font-weight:500;width:100%}
 .fld{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--mute)}
 .fld input[type=text]{width:11em;min-height:44px;padding:0 12px;border:1px solid var(--line);border-radius:6px;background:var(--bg);font-size:16px;color:var(--ink)}
+.fld select{min-height:44px;padding:0 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);font-size:16px;color:var(--ink)}
 .fld input[type=checkbox]{width:22px;height:22px;accent-color:var(--acc)}
 .btns{display:flex;flex-wrap:wrap;gap:8px}
 #stat{font-size:14px;color:var(--mute);padding-block:8px;min-height:1.6em;margin:0}
@@ -67,6 +68,7 @@ claude-header p{margin:0;color:var(--mute);font-size:14px;flex:1}
       <button id="exp" class="go" disabled>Télécharger le PDF</button>
       <button id="expSel" disabled>PDF de la sélection</button>
       <button id="toWord" disabled>En Word (.docx)</button>
+      <label class="fld" style="margin-right:6px">Word <select id="wmode"><option value="edit">modifiable</option><option value="img">identique (images)</option></select></label>
       <button id="toJpg" disabled>En images JPG</button>
       <button id="zip" disabled>1 page = 1 PDF (.zip)</button>
     </div>
@@ -116,7 +118,7 @@ main{padding-block:6px 40px}
   <div class="wrap">
     <div><h2>Fusionner et organiser</h2><p>Ajoutez plusieurs fichiers, glissez les pages dans l'ordre voulu, cliquez dessus pour les sélectionner.</p></div>
     <div><h2>Écrire et signer</h2><p>Le bouton ✎ d'une page ouvre l'éditeur : texte, date, coches, signature dessinée, zone blanche pour masquer.</p></div>
-    <div><h2>Convertir</h2><p>Word et images deviennent des pages PDF. Un PDF peut repartir en Word (texte) ou en images JPG.</p></div>
+    <div><h2>Convertir</h2><p>Word et images deviennent des pages PDF. Un PDF repart en Word modifiable (polices, gras, alignements, logos) ou identique en images, ou en JPG.</p></div>
     <div><h2>Confidentiel</h2><p>Aucun envoi sur internet : tout le traitement se fait dans votre navigateur.</p></div>
   </div>
 </section>
@@ -761,33 +763,285 @@ $('#toJpg').addEventListener('click', e => run(e.currentTarget, async () => {
   if (N === 1) await save(base() + '.jpg', last);
   else await save(base() + '-images.zip', await z.generateAsync({ type: 'uint8array' }));
 }));
+/* ---------- PDF → Word ---------- */
+const FONTS = { timesnewroman: 'Times New Roman', times: 'Times New Roman', timesroman: 'Times New Roman', helvetica: 'Arial', arial: 'Arial',
+  liberationsans: 'Arial', liberationserif: 'Times New Roman', carlito: 'Calibri', calibri: 'Calibri', caladea: 'Cambria', cambria: 'Cambria', couriernew: 'Courier New',
+  courier: 'Courier New', verdana: 'Verdana', georgia: 'Georgia', tahoma: 'Tahoma', garamond: 'Garamond', trebuchetms: 'Trebuchet MS',
+  segoeui: 'Segoe UI', opensans: 'Open Sans', roboto: 'Roboto', montserrat: 'Montserrat', lato: 'Lato', centurygothic: 'Century Gothic',
+  bookantiqua: 'Book Antiqua', palatinolinotype: 'Palatino Linotype', aptos: 'Aptos', dejavusans: 'DejaVu Sans', dejavuserif: 'DejaVu Serif' };
+function family(raw, generic) {
+  const n = (raw || '').replace(/^[A-Z]{6}\+/, '').split(/[-,]/)[0].replace(/(PSMT|MT|PS)$/, '');
+  const key = n.toLowerCase().replace(/[^a-z]/g, '').replace(/(bold|italic|regular|oblique)+$/, '');
+  if (FONTS[key]) return FONTS[key];
+  if (n.length < 3 || /^(g_d|f\d|t\d|ff\d|sans|serif|mono|symbol|zapf)/i.test(n)) return generic === 'serif' ? 'Times New Roman' : generic === 'monospace' ? 'Courier New' : 'Calibri';
+  return n.replace(/([a-z])([A-Z])/g, '$1 $2');
+}
+const BULLET = /^\s*([•●▪■◦○►✓\-–—*]|\d{1,3}[.)]|[a-zA-Z][.)])\s/;
+
+async function pageCanvas(page, scale) {
+  const vp = page.getViewport({ scale }), c = document.createElement('canvas');
+  c.width = Math.ceil(vp.width); c.height = Math.ceil(vp.height);
+  const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+  await page.render({ canvasContext: g, viewport: vp }).promise;
+  return c;
+}
+const pngBytes = async c => new Uint8Array(await (await new Promise(r => c.toBlob(r, 'image/png'))).arrayBuffer());
+
+async function readPage(page) {
+  const U = pdfjsLib.Util, vp = page.getViewport({ scale: 1 }), W = vp.width, H = vp.height;
+  const ops = await page.getOperatorList(), tc = await page.getTextContent({ disableCombineTextItems: true });
+  /* texte */
+  const items = [];
+  for (const it of tc.items) {
+    if (!('str' in it) || !it.str) continue;
+    const t = U.transform(vp.transform, it.transform), sz = Math.hypot(t[2], t[3]);
+    if (sz < 2 || Math.abs(t[1]) > Math.abs(t[0]) * .2 || t[0] < 0) continue;
+    let f = {}; try { f = page.commonObjs.get(it.fontName) || {}; } catch (e) {}
+    const raw = f.name || '', sym = /symbol|wingding|dingbat/i.test(raw) || /[\uE000-\uF8FF]/.test(it.str);
+    let str = it.str;
+    if (sym) str = str.replace(/[\uE000-\uF8FF]/g, c => ({ '\uF0A7': '▪', '\uF0FC': '✓', '\uF0D8': '➢', '\uF076': '❖' }[c] || '•'));
+    items.push({ s: str, x: t[4], y: t[5], w: it.width, sz,
+      b: /bold|black|heavy|semibold|demi/i.test(raw) || !!f.bold, i: /italic|oblique/i.test(raw) || !!f.italic,
+      f: sym ? 'Arial' : family(raw, tc.styles[it.fontName]?.fontFamily) });
+  }
+  items.sort((a, b) => a.y - b.y || a.x - b.x);
+  const lines = [];
+  for (const it of items) {
+    const L = lines.find(l => Math.abs(l.y - it.y) < .45 * Math.max(l.sz, it.sz));
+    if (L) { L.items.push(it); if (it.sz > L.sz && it.s.trim()) { L.sz = it.sz; L.y = it.y; } }
+    else lines.push({ y: it.y, sz: it.sz, items: [it] });
+  }
+  for (const L of lines) {
+    L.items.sort((a, b) => a.x - b.x);
+    L.items = L.items.filter(it => it.s.trim());
+    if (!L.items.length) { L.text = ''; continue; }
+    L.x = L.items[0].x; L.runs = []; L.tabs = [];
+    let right = L.x;
+    for (const it of L.items) {
+      if (!it.s.trim()) continue;
+      const gap = it.x - right, prev = L.runs[L.runs.length - 1];
+      if (prev && L.runs.length === 1 && !L.hang && /^[•●▪■◦○►✓➢❖\-–]$/.test(prev.text.trim()) && gap > .3 * L.sz) { L.runs.push({ tab: true }); L.hang = it.x; }
+      else if (prev && gap > Math.max(2.2 * L.sz, 18)) { L.runs.push({ tab: true }); L.tabs.push(it.x); }
+      else if (prev && !prev.tab && gap > .18 * it.sz && !/\s$/.test(prev.text) && !/^\s/.test(it.s)) prev.text += ' ';
+      const last = L.runs[L.runs.length - 1];
+      if (last && !last.tab && last.b === it.b && last.i === it.i && Math.abs(last.sz - it.sz) < .3 && last.f === it.f) last.text += it.s;
+      else L.runs.push({ text: it.s, b: it.b, i: it.i, sz: it.sz, f: it.f });
+      right = Math.max(right, it.x + it.w);
+    }
+    L.right = right;
+    L.text = L.runs.map(r => r.tab ? '\t' : r.text).join('');
+  }
+  const kept = lines.filter(L => L.text.trim()).sort((a, b) => a.y - b.y);
+  /* images (logos, photos, signatures) */
+  const imgs = [], hR = [], vR = [], O = pdfjsLib.OPS, stack = [];
+  const seg = (m, x1, y1, x2, y2) => {
+    const [a, b] = [U.applyTransform([x1, y1], m), U.applyTransform([x2, y2], m)];
+    if (Math.abs(a[1] - b[1]) < 1.5 && Math.abs(a[0] - b[0]) > 8) hR.push({ y: (a[1] + b[1]) / 2, x0: Math.min(a[0], b[0]), x1: Math.max(a[0], b[0]) });
+    else if (Math.abs(a[0] - b[0]) < 1.5 && Math.abs(a[1] - b[1]) > 8) vR.push({ x: (a[0] + b[0]) / 2, y0: Math.min(a[1], b[1]), y1: Math.max(a[1], b[1]) });
+  };
+  let ctm = [1, 0, 0, 1, 0, 0];
+  const { fnArray: fn, argsArray: ar } = ops;
+  for (let k = 0; k < fn.length; k++) {
+    const op = fn[k];
+    if (op === O.save) stack.push(ctm);
+    else if (op === O.restore) ctm = stack.pop() || ctm;
+    else if (op === O.transform) ctm = U.transform(ctm, ar[k]);
+    else if (op === O.paintFormXObjectBegin) { stack.push(ctm); if (ar[k]?.[0]) ctm = U.transform(ctm, ar[k][0]); }
+    else if (op === O.paintFormXObjectEnd) ctm = stack.pop() || ctm;
+    else if (op === O.constructPath) {
+      const [sub, co] = ar[k], m = U.transform(vp.transform, ctm);
+      let ci = 0, cx = 0, cy = 0;
+      for (const so of sub) {
+        if (so === O.rectangle) {
+          const [x, y, w, h] = co.slice(ci, ci + 4); ci += 4;
+          if (Math.abs(h) < 2.5) seg(m, x, y + h / 2, x + w, y + h / 2);
+          else if (Math.abs(w) < 2.5) seg(m, x + w / 2, y, x + w / 2, y + h);
+          else { seg(m, x, y, x + w, y); seg(m, x, y + h, x + w, y + h); seg(m, x, y, x, y + h); seg(m, x + w, y, x + w, y + h); }
+        } else if (so === O.moveTo) { [cx, cy] = co.slice(ci, ci + 2); ci += 2; }
+        else if (so === O.lineTo) { const [x, y] = co.slice(ci, ci + 2); ci += 2; seg(m, cx, cy, x, y); cx = x; cy = y; }
+        else if (so === O.curveTo) ci += 6;
+        else if (so === O.curveTo2 || so === O.curveTo3) ci += 4;
+      }
+    }
+    else if (op === O.paintImageXObject || op === O.paintInlineImageXObject || op === O.paintJpegXObject) {
+      const m = U.transform(vp.transform, ctm), pts = [[0, 0], [1, 0], [0, 1], [1, 1]].map(p => U.applyTransform(p, m));
+      const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+      const x0 = Math.max(0, Math.min(...xs)), y0 = Math.max(0, Math.min(...ys)), x1 = Math.min(W, Math.max(...xs)), y1 = Math.min(H, Math.max(...ys));
+      if (x1 - x0 > 10 && y1 - y0 > 10) imgs.push({ x: x0, y: y0, w: x1 - x0, h: y1 - y0 });
+    }
+  }
+  const big = imgs.filter(m => m.w * m.h > W * H * .55);
+  return { W, H, lines: kept, hR, vR, imgs: kept.length ? imgs.filter(m => !big.includes(m)) : [] };
+}
+
+function paragraphs(P) {
+  const L = P.lines; if (!L.length) return [];
+  const colL = Math.min(...L.map(l => l.x)), colR = Math.max(...L.map(l => l.right)), colW = Math.max(1, colR - colL);
+  const out = [];
+  let cur = null;
+  for (const l of L) {
+    let join = false;
+    if (cur && !cur.tabs.length && !l.tabs.length && cur.align === 'left') {
+      const last = cur.lines[cur.lines.length - 1], gap = l.y - last.y;
+      const full = last.right > colR - Math.max(3 * last.sz, .12 * colW);
+      const sameIndent = Math.abs(l.x - cur.left) < l.sz * 1.2 || (cur.lines.length === 1 && l.x < cur.x0);
+      const okGap = gap > l.sz * .85 && gap < l.sz * 1.9 && (!cur.gap || Math.abs(gap - cur.gap) < l.sz * .35);
+      join = full && sameIndent && okGap && Math.abs(l.sz - last.sz) < .6 && !BULLET.test(l.text);
+      if (join) { cur.gap = cur.gap || gap; if (cur.lines.length === 1 && !cur.lines[0].hang) cur.left = l.x; }
+    }
+    if (join) { cur.lines.push(l); continue; }
+    const lg = l.x - colL, rg = colR - l.right;
+    const align = l.tabs.length ? 'left' : lg > .1 * colW && Math.abs(lg - rg) < .08 * colW ? 'center' : rg < l.sz && lg > .3 * colW ? 'right' : 'left';
+    cur = { lines: [l], x0: l.x, left: l.hang || l.x, tabs: l.tabs, align: l.hang ? 'left' : align, gap: 0 };
+    out.push(cur);
+  }
+  /* tableaux : lignes à tabulations successives, entourées de filets */
+  const res = [];
+  for (let i = 0; i < out.length; i++) {
+    const blk = [];
+    for (let j = i; j < out.length && out[j].tabs.length && out[j].lines.length === 1; j++) {
+      if (blk.length && out[j].lines[0].y - blk[blk.length - 1].lines[0].y > 3.2 * out[j].lines[0].sz) break;
+      blk.push(out[j]);
+    }
+    if (blk.length >= 2) {
+      const ls = blk.map(b => b.lines[0]), top = ls[0].y - 2 * ls[0].sz, bot = ls[ls.length - 1].y + 1.2 * ls[0].sz;
+      const x0 = Math.min(...ls.map(l => l.x)), x1 = Math.max(...ls.map(l => l.right));
+      const rules = P.hR.filter(r => r.y > top && r.y < bot && r.x1 - r.x0 > (x1 - x0) * .5);
+      if (rules.length >= 2) {
+        const rx0 = Math.min(...rules.map(r => r.x0)) - 2, rx1 = Math.max(...rules.map(r => r.x1)) + 2;
+        let edges = [...new Set(P.vR.filter(v => v.y1 > top && v.y0 < bot && v.x >= rx0 && v.x <= rx1 && v.y1 - v.y0 < P.H * .9).map(v => Math.round(v.x)))].sort((a, b) => a - b)
+          .filter((x, n, a) => !n || x - a[n - 1] > 6);
+        if (edges.length < 2) {
+          const st = [...ls.flatMap(l => [l.x, ...l.tabs])].sort((a, b) => a - b).filter((x, n, a) => !n || x - a[n - 1] > 6);
+          edges = [Math.min(rx0 + 2, st[0] - 4), ...st.slice(1).map(x => x - 4), Math.max(rx1 - 2, x1 + 4)];
+        }
+        res.push({ table: true, lines: ls, edges });
+        i += blk.length - 1; continue;
+      }
+    }
+    res.push(out[i]);
+  }
+  for (const p of res) {
+    if (p.table) continue;
+    if (p.lines.length > 2 && p.lines.slice(0, -1).every(l => l.right > colR - l.sz * 1.2)) p.align = 'justify';
+  }
+  return res;
+}
+
+function tableOf(p) {
+  const { Table, TableRow, TableCell, Paragraph, TextRun, WidthType } = docx, tw = v => Math.max(0, Math.round(v * 20));
+  const E = p.edges, widths = E.slice(1).map((x, n) => tw(x - E[n]));
+  const rows = p.lines.map(l => {
+    const cells = widths.map(() => []);
+    let start = l.x, ti = 0;
+    for (const r of l.runs) {
+      if (r.tab) { start = l.tabs[ti++]; continue; }
+      let c = 0; while (c < E.length - 2 && E[c + 1] <= start + 2) c++;
+      cells[c].push(new TextRun({ text: r.text, bold: r.b, italics: r.i, size: Math.round(r.sz * 2), font: r.f }));
+    }
+    return new TableRow({ children: cells.map((ch, n) => new TableCell({ width: { size: widths[n], type: WidthType.DXA }, children: [new Paragraph({ spacing: { before: 0, after: 0 }, children: ch })] })) });
+  });
+  return new Table({ rows, columnWidths: widths, width: { size: widths.reduce((a, b) => a + b, 0), type: WidthType.DXA } });
+}
+
+function buildSection(P, kit, crops) {
+  const { Paragraph, TextRun, ImageRun, Tab, AlignmentType: A, TabStopType, PageOrientation, HorizontalPositionRelativeFrom: HR, VerticalPositionRelativeFrom: VR, TextWrappingType, TextWrappingSide } = docx;
+  const tw = v => Math.max(0, Math.round(v * 20)), clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+  const land = P.W > P.H;
+  const size = { width: tw(Math.min(P.W, P.H)), height: tw(Math.max(P.W, P.H)), orientation: land ? PageOrientation.LANDSCAPE : PageOrientation.PORTRAIT };
+  const pars = paragraphs(P), L = P.lines;
+  const colL = L.length ? Math.min(...L.map(l => l.x)) : 36, colR = L.length ? Math.max(...L.map(l => l.right)) : P.W - 36;
+  const mL = clamp(colL, 14, 200), mR = clamp(P.W - colR - 6, 14, 200);
+  const mT = L.length ? clamp(L[0].y - L[0].sz * .95, 14, P.H / 2) : 14;
+  const kids = [];
+  let prevY = null;
+  for (const p of pars) {
+    if (p.table) {
+      const first = p.lines[0];
+      kids.push({ spacing: { before: prevY == null ? 0 : tw(first.y - prevY - first.sz * 2.2), after: 0, line: 240 }, children: [] });
+      kids.push({ table: tableOf(p) });
+      prevY = p.lines[p.lines.length - 1].y + first.sz * .4; continue;
+    }
+    const first = p.lines[0], last = p.lines[p.lines.length - 1];
+    const before = prevY == null ? 0 : first.y - prevY - first.sz * 1.2;
+    const line = p.lines.length > 1 ? clamp(Math.round(240 * p.gap / (first.sz * 1.2)), 200, 720) : 240;
+    const children = [];
+    p.lines.forEach((l, j) => {
+      l.runs.forEach((r, n) => {
+        if (r.tab) return children.push(new TextRun({ children: [new Tab()] }));
+        let text = r.text;
+        if (j < p.lines.length - 1 && n === l.runs.length - 1) text = /[a-zà-ÿ]-$/i.test(text) ? text.slice(0, -1) : text.replace(/\s*$/, ' ');
+        children.push(new TextRun({ text, bold: r.b, italics: r.i, size: Math.max(2, Math.round(r.sz * 2)), font: r.f }));
+      });
+    });
+    const indent = {};
+    if (p.align === 'left' || p.align === 'justify') {
+      indent.left = tw(p.left - mL);
+      if (p.x0 - p.left > 1) indent.firstLine = tw(p.x0 - p.left);
+      if (p.left - p.x0 > 1) indent.hanging = tw(p.left - p.x0);
+    }
+    kids.push({
+      children,
+      alignment: { center: A.CENTER, right: A.RIGHT, justify: A.JUSTIFIED, left: A.LEFT }[p.align],
+      indent,
+      spacing: { before: tw(before), after: 0, line },
+      tabStops: p.tabs.map(x => ({ type: TabStopType.LEFT, position: tw(x - mL) }))
+    });
+    prevY = last.y;
+  }
+  const pt2px = v => v * 96 / 72, emu = v => Math.round(v * 12700);
+  const floats = crops.map(c => new ImageRun({
+    data: c.data, transformation: { width: pt2px(c.w), height: pt2px(c.h) },
+    floating: { horizontalPosition: { relative: HR.PAGE, offset: emu(c.x) }, verticalPosition: { relative: VR.PAGE, offset: emu(c.y) },
+      wrap: { type: TextWrappingType.SQUARE, side: TextWrappingSide.BOTH_SIDES }, margins: { left: 57150, right: 57150 } }
+  }));
+  if (!kids.length || kids[0].table) kids.unshift({ children: [] });
+  kids[0].children.unshift(...floats);
+  return { properties: { page: { size, margin: { top: tw(mT), bottom: tw(14), left: tw(mL), right: tw(mR) } } }, children: kids.map(o => o.table || new Paragraph(o)) };
+}
+
+function imageSection(P, data) {
+  const { Paragraph, ImageRun, PageOrientation } = docx, tw = v => Math.round(v * 20), land = P.W > P.H;
+  return {
+    properties: { page: { size: { width: tw(Math.min(P.W, P.H)), height: tw(Math.max(P.W, P.H)), orientation: land ? PageOrientation.LANDSCAPE : PageOrientation.PORTRAIT }, margin: { top: 0, bottom: 0, left: 0, right: 0, header: 0, footer: 0 } } },
+    children: [new Paragraph({ spacing: { before: 0, after: 0, line: 240 }, children: [new ImageRun({ data, transformation: { width: P.W * 96 / 72, height: P.H * 96 / 72 },
+      floating: { horizontalPosition: { relative: docx.HorizontalPositionRelativeFrom.PAGE, offset: 0 }, verticalPosition: { relative: docx.VerticalPositionRelativeFrom.PAGE, offset: 0 },
+        wrap: { type: docx.TextWrappingType.NONE }, behindDocument: true } })] })]
+  };
+}
+
 $('#toWord').addEventListener('click', e => run(e.currentTarget, async () => {
   await lib('docx');
-  const { Document, Packer, Paragraph, TextRun } = docx;
-  const doc = await finalDoc({}), kids = [];
-  let empty = 0;
+  const exact = $('#wmode').value === 'img', doc = await finalDoc({}), sections = [];
+  let scans = 0;
   for (let i = 1; i <= doc.numPages; i++) {
-    say(`Lecture du texte, page ${i}/${doc.numPages}…`);
-    const tc = await (await doc.getPage(i)).getTextContent(), lines = [];
-    let ln = '';
-    for (const it of tc.items) { if (!('str' in it)) continue; ln += it.str; if (it.hasEOL) { lines.push(ln); ln = ''; } }
-    if (ln) lines.push(ln);
-    if (!lines.some(l => l.trim())) {
-      empty++;
-      kids.push(new Paragraph({ pageBreakBefore: i > 1, children: [new TextRun({ text: `[Page ${i} : aucun texte détecté, page scannée ou image]`, italics: true, color: '888888' })] }));
-      continue;
+    say(`Analyse de la page ${i}/${doc.numPages}…`);
+    const page = await doc.getPage(i), vp = page.getViewport({ scale: 1 });
+    if (exact) { sections.push(imageSection({ W: vp.width, H: vp.height }, await pngBytes(await pageCanvas(page, 1.6)))); continue; }
+    const P = await readPage(page);
+    if (!P.lines.length) { scans++; sections.push(imageSection(P, await pngBytes(await pageCanvas(page, 1.6)))); continue; }
+    const crops = [];
+    if (P.imgs.length) {
+      const k = 2.5, c = await pageCanvas(page, k);
+      for (const m of P.imgs.slice(0, 20)) {
+        const cc = document.createElement('canvas');
+        cc.width = Math.max(1, Math.round(m.w * k)); cc.height = Math.max(1, Math.round(m.h * k));
+        cc.getContext('2d').drawImage(c, m.x * k, m.y * k, m.w * k, m.h * k, 0, 0, cc.width, cc.height);
+        crops.push({ ...m, data: await pngBytes(cc) });
+      }
     }
-    lines.forEach((l, j) => kids.push(new Paragraph({ pageBreakBefore: i > 1 && j === 0, children: [new TextRun(l.replace(/\s+$/, ''))] })));
+    sections.push(buildSection(P, docx, crops));
   }
-  const blob = await Packer.toBlob(new Document({ sections: [{ children: kids }] }));
+  const { Document, Packer } = docx;
+  const blob = await Packer.toBlob(new Document({ styles: { default: { document: { run: { font: 'Calibri', size: 22 } } } }, sections }));
   await save(base() + '.docx', blob);
-  if (empty) say(stat.textContent + ` ${empty} page(s) sans texte (scannées) : seul le texte réel des PDF peut être récupéré.`);
+  if (scans) say(stat.textContent + ` ${scans} page(s) scannée(s) gardée(s) en image : il n\u2019y a pas de texte à récupérer dessus.`);
 }));
 
 render();
 if (!window.PDFLib || !window.pdfjsLib) say('Les outils PDF n\u2019ont pas pu se charger. Vérifiez la connexion internet puis rechargez la page.');
 }
 </script>
-<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('#nom,#num,#wm').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('#nom,#num,#wm,#wmode').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
 </body>
 </html>
