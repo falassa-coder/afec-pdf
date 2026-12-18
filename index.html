@@ -87,6 +87,13 @@ claude-header p{margin:0;color:var(--mute);font-size:14px;flex:1}
 .emrow{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding-bottom:16px}
 .emrow .fld input{width:22px;height:22px;accent-color:var(--acc)}
 .em h3{grid-column:1/-1;margin:6px 0 0;font-size:14px}
+.emh{margin:8px 0 2px;font-size:16px}.emp{margin:0 0 10px;color:var(--mute);font-size:14px}
+#emList{display:grid;gap:8px;padding-bottom:12px}
+.emi{display:grid;grid-template-columns:56px minmax(0,1fr);gap:10px;align-items:center;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:8px}
+.emi img{width:56px;height:56px;object-fit:contain;background:#fff;border-radius:4px}
+.emi input{width:100%;min-height:44px;padding:0 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);font:500 15px/1 ui-monospace,Menlo,Consolas,monospace;color:var(--ink)}
+.emi small{display:block;color:var(--mute);font-size:13px;margin-top:4px}
+.emi.warn input{border-color:var(--acc)}
 </style>
 <section class="em">
   <div class="wrap">
@@ -110,6 +117,18 @@ claude-header p{margin:0;color:var(--mute);font-size:14px;flex:1}
         <label class="fld"><input type="checkbox" id="emCh" checked> Charte signée : « oui » pour les interprètes</label>
         <label class="fld"><input type="checkbox" id="emHd" checked> Écrire aussi les langues dans l'en-tête si la case est vide</label>
         <button id="emGo" class="go" disabled>Remplir les feuilles</button>
+      </div>
+      <h3 class="emh">Nommer et télécharger les feuilles</h3>
+      <p class="emp">Le nom est construit à partir de la feuille : date, journée, centre et langues, par exemple 2026_12_18_J2_AFEC_MAISONS_LAFFITTE_Arabe. Les feuilles scannées sont lues automatiquement (reconnaissance de texte).</p>
+      <div class="emrow">
+        <label class="fld">Centre <input type="text" id="emCentre" value="AFEC MAISONS LAFFITTE" autocomplete="off" style="width:16em"></label>
+        <label class="fld"><input type="checkbox" id="emRot" checked> Remettre les scans à l'endroit</label>
+        <button id="emName" disabled>Proposer les noms</button>
+      </div>
+      <div id="emList"></div>
+      <div class="emrow" id="emDlRow" hidden>
+        <label class="fld">Format <select id="emFmt"><option value="pdf">PDF</option><option value="docx">Word</option></select></label>
+        <button id="emDl" class="go">Télécharger les feuilles nommées</button>
       </div>
     </details>
   </div>
@@ -370,7 +389,7 @@ function render() {
         <button data-a="g" aria-label="Déplacer après" ${n === S.pages.length - 1 ? 'disabled' : ''}>→</button>
       </div>
     </div>`).join('');
-  for (const id of ['all', 'clr', 'exp', 'zip', 'toWord', 'toJpg', 'emGo']) $('#' + id).disabled = !has;
+  for (const id of ['all', 'clr', 'exp', 'zip', 'toWord', 'toJpg', 'emGo', 'emName']) $('#' + id).disabled = !has;
   for (const id of ['rot', 'del', 'expSel']) $('#' + id).disabled = !nSel;
   $('#all').textContent = has && nSel === S.pages.length ? 'Tout désélectionner' : 'Tout sélectionner';
   $('#rot').textContent = nSel ? `Pivoter ↻ (${nSel})` : 'Pivoter ↻';
@@ -1078,19 +1097,53 @@ function segmentsOf(P) {
   }
   return segs;
 }
+function gridCells(P) {
+  const cl = (arr, tol) => { const o = []; for (const v of [...arr].sort((a, b) => a - b)) if (!o.length || v - o[o.length - 1] > tol) o.push(v); return o; };
+  const cov = (y, xa, xb) => { let t = 0; for (const r of P.hR) if (Math.abs(r.y - y) < 2) t += Math.max(0, Math.min(r.x1, xb) - Math.max(r.x0, xa)); return t >= (xb - xa) * .85; };
+  const Hs = cl(P.hR.map(r => r.y), 1.5), cells = [];
+  for (let i = 0; i < Hs.length - 1; i++) {
+    const ya = Hs[i];
+    for (let j = i + 1; j < Hs.length && j < i + 6; j++) {
+      const yb = Hs[j]; if (yb - ya < 6) continue;
+      const vx = cl(P.vR.filter(v => v.y0 <= ya + 2 && v.y1 >= yb - 2).map(v => v.x), 1.5);
+      for (let k = 0; k < vx.length - 1; k++) {
+        const xa = vx[k], xb = vx[k + 1];
+        if (xb - xa < 8 || !cov(ya, xa, xb) || !cov(yb, xa, xb)) continue;
+        if (cells.some(c => c.x0 < xb - 1 && c.x1 > xa + 1 && c.y0 < yb - 1 && c.y1 > ya + 1)) continue;
+        cells.push({ x0: xa, x1: xb, y0: ya, y1: yb });
+      }
+    }
+  }
+  return cells;
+}
 function exactSection(P, bg) {
   const { Paragraph, TextRun, ImageRun, PageOrientation, FrameAnchorType, LineRuleType } = docx;
   const tw = v => Math.max(0, Math.round(v * 20)), land = P.W > P.H;
   const kids = [new Paragraph({ spacing: { before: 0, after: 0, line: 20, lineRule: LineRuleType.EXACT }, children: [new ImageRun({ data: bg, transformation: { width: P.W * 96 / 72, height: P.H * 96 / 72 },
     floating: { horizontalPosition: { relative: docx.HorizontalPositionRelativeFrom.PAGE, offset: 0 }, verticalPosition: { relative: docx.VerticalPositionRelativeFrom.PAGE, offset: 0 },
       wrap: { type: docx.TextWrappingType.NONE }, behindDocument: true } })] })];
-  for (const g of segmentsOf(P)) {
-    const lh = g.sz * 1.17, w = Math.min(P.W - g.x, (g.right - g.x) * 1.2 + 10);
+  const cells = gridCells(P), used = new Set(), segs = segmentsOf(P);
+  const szs = segs.map(g => g.sz).sort((a, b) => a - b), base = szs[szs.length >> 1] || 10;
+  for (const g of segs) {
+    const lh = g.sz * 1.17, cell = cells.find(c => g.x >= c.x0 - 1 && g.x < c.x1 && g.y > c.y0 && g.y - g.sz * .6 < c.y1);
+    if (cell) used.add(cell);
+    const w = Math.min(P.W - g.x, Math.max((g.right - g.x) * 1.2 + 10, cell ? cell.x1 - g.x - 2 : 0));
     kids.push(new Paragraph({
       frame: { type: 'absolute', position: { x: tw(g.x), y: tw(g.y - g.sz * .93) }, width: tw(w), height: tw(lh), rule: 'atLeast',
         anchor: { horizontal: FrameAnchorType.PAGE, vertical: FrameAnchorType.PAGE }, space: { horizontal: 0, vertical: 0 } },
       spacing: { before: 0, after: 0, line: tw(lh), lineRule: LineRuleType.EXACT },
       children: g.runs.map(r => new TextRun({ text: r.text, bold: r.b, italics: r.i, size: Math.max(2, Math.round(r.sz * 2)), font: r.f }))
+    }));
+  }
+  for (const c of cells) {
+    const h = c.y1 - c.y0, w = c.x1 - c.x0;
+    if (used.has(c) || h > 90 || w > P.W * .6) continue;
+    const lh = Math.min(base * 1.17, h - 1);
+    kids.push(new Paragraph({
+      frame: { type: 'absolute', position: { x: tw(c.x0 + 2), y: tw(c.y0 + Math.max(0, (h - lh) / 2)) }, width: tw(w - 4), height: tw(lh), rule: 'atLeast',
+        anchor: { horizontal: FrameAnchorType.PAGE, vertical: FrameAnchorType.PAGE }, space: { horizontal: 0, vertical: 0 } },
+      spacing: { before: 0, after: 0, line: tw(lh), lineRule: LineRuleType.EXACT },
+      children: [new TextRun({ text: '', size: Math.round(base * 2), font: 'Calibri' })]
     }));
   }
   return {
@@ -1099,12 +1152,11 @@ function exactSection(P, bg) {
   };
 }
 
-$('#toWord').addEventListener('click', e => run(e.currentTarget, async () => {
+async function docxBlob(doc) {
   await lib('docx');
-  const mode = $('#wmode').value, exact = mode === 'img', doc = await finalDoc({}), sections = [];
+  const mode = $('#wmode').value, exact = mode === 'img', sections = [];
   let scans = 0;
   for (let i = 1; i <= doc.numPages; i++) {
-    say(`Analyse de la page ${i}/${doc.numPages}…`);
     const page = await doc.getPage(i), vp = page.getViewport({ scale: 1 });
     if (exact) { sections.push(imageSection({ W: vp.width, H: vp.height }, await pngBytes(await pageCanvas(page, 1.6)))); continue; }
     const P = await readPage(page);
@@ -1125,11 +1177,15 @@ $('#toWord').addEventListener('click', e => run(e.currentTarget, async () => {
     sections.push(buildSection(P, docx, crops));
   }
   const { Document, Packer } = docx;
-  const blob = await Packer.toBlob(new Document({ styles: { default: { document: { run: { font: 'Calibri', size: 22 } } } }, sections }));
+  return { blob: await Packer.toBlob(new Document({ styles: { default: { document: { run: { font: 'Calibri', size: 22 } } } }, sections })), scans };
+}
+
+$('#toWord').addEventListener('click', e => run(e.currentTarget, async () => {
+  say('Analyse des pages…');
+  const { blob, scans } = await docxBlob(await finalDoc({}));
   await save(base() + '.docx', blob);
   if (scans) say(stat.textContent + ` ${scans} page(s) scannée(s) gardée(s) en image : il n\u2019y a pas de texte à récupérer dessus.`);
 }));
-
 
 /* ---------- Feuilles d'émargement OFII ---------- */
 const norm = t => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/\s+/g, ' ').trim();
@@ -1230,10 +1286,118 @@ $('#emGo').addEventListener('click', e => run(e.currentTarget, async () => {
     : 'Aucune feuille d\u2019émargement OFII reconnue (tableau « Intervenants FC » introuvable).');
 }));
 
+
+/* ---------- Nommage automatique des feuilles ---------- */
+LIB.tess = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
+const LANGS = ['Afghan', 'Albanais', 'Allemand', 'Amharique', 'Anglais', 'Arabe', 'Arménien', 'Azéri', 'Bambara', 'Bengali', 'Berbère', 'Birman', 'Bulgare',
+  'Chinois', 'Cinghalais', 'Coréen', 'Créole', 'Dari', 'Espagnol', 'Farsi', 'Géorgien', 'Grec', 'Haoussa', 'Hindi', 'Hongrois', 'Italien', 'Japonais',
+  'Kabyle', 'Khmer', 'Kinyarwanda', 'Kirundi', 'Kurde', 'Lingala', 'Malinké', 'Mandarin', 'Mongol', 'Népalais', 'Ouzbek', 'Ourdou', 'Pachto', 'Pachtou',
+  'Pendjabi', 'Persan', 'Peul', 'Polonais', 'Portugais', 'Roumain', 'Russe', 'Serbe', 'Somali', 'Soninké', 'Soussou', 'Swahili', 'Tagalog', 'Tamoul',
+  'Tchétchène', 'Tigrigna', 'Tigrinya', 'Turc', 'Ukrainien', 'Vietnamien', 'Wolof'];
+const plain = t => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+function lev(a, b) {
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+  return d[a.length][b.length];
+}
+function findLang(t) {
+  for (const w of norm(t).split(/[^A-Z]+/).filter(w => w.length >= 3)) {
+    const hit = LANGS.find(l => { const L = norm(l); return lev(w, L) <= (L.length <= 5 ? 1 : 2); });
+    if (hit) return hit;
+  }
+  return '';
+}
+function parseHeader(t) {
+  const lines = t.split(/\n+/).map(norm), T = lines.join('\n');
+  const at = T.search(/DATE DE FORMATION/), seg = at >= 0 ? T.slice(at) : T;
+  const d = seg.match(/(\d{1,2})\s*[\/.\-]\s*(\d{1,2})\s*[\/.\-]\s*(20\d{2})/) || T.match(/(\d{1,2})\s*[\/.\-]\s*(\d{1,2})\s*[\/.\-]\s*(20\d{2})/);
+  const j = T.match(/JOURN\S*\s*[-:]?\s*[JIL1|]?\s*(\d)\b/);
+  const langs = [1, 2].map(n => {
+    const ln = lines.find(l => new RegExp(`LANGUE\\s*${n}\\s*COMMAND`).test(l));
+    return ln ? findLang(ln.replace(/^.*?COMMAND\S*\s*:?/, '').split(/\s+/).slice(0, 3).join(' ')) : '';
+  });
+  return { date: d ? `${d[3]}_${d[2].padStart(2, '0')}_${d[1].padStart(2, '0')}` : '', jour: j ? 'J' + j[1] : '', langs };
+}
+async function textHeader(p) {
+  const pg = await S.src[p.s].doc.getPage(p.i + 1), vp = pg.getViewport({ scale: 1, rotation: Rof(p) });
+  const tc = await pg.getTextContent(), U = pdfjsLib.Util, rows = [];
+  for (const x of tc.items) {
+    if (!('str' in x) || !x.str.trim()) continue;
+    const t = U.transform(vp.transform, x.transform);
+    const r = rows.find(r => Math.abs(r.y - t[5]) < 5);
+    if (r) r.it.push([t[4], x.str]); else rows.push({ y: t[5], it: [[t[4], x.str]] });
+  }
+  return rows.sort((a, b) => a.y - b.y).map(r => r.it.sort((a, b) => a[0] - b[0]).map(i => i[1]).join(' ')).join('\n');
+}
+let ocrW = null;
+async function ocrHeader(p) {
+  await lib('tess');
+  ocrW ??= await Tesseract.createWorker('fra', 1);
+  const pg = await S.src[p.s].doc.getPage(p.i + 1), c = await pageCanvas(pg, 2);
+  for (const a of [0, 90, 270, 180]) {
+    const r = document.createElement('canvas'), sw = a % 180 ? c.height : c.width, sh = a % 180 ? c.width : c.height;
+    r.width = sw; r.height = Math.round(sh * .34);
+    const g = r.getContext('2d');
+    g.fillStyle = '#fff'; g.fillRect(0, 0, r.width, r.height);
+    g.translate(sw / 2, sh / 2); g.rotate(a * Math.PI / 180); g.drawImage(c, -c.width / 2, -c.height / 2);
+    const { data } = await ocrW.recognize(r);
+    const hits = ['FORMATION', 'JOURN', 'LANGUE', 'COMMAND', 'CENTRE'].filter(k => norm(data.text).includes(k)).length;
+    if (hits >= 2) return { text: data.text, turn: a };
+  }
+  return null;
+}
+const slug = t => plain(t).trim().replace(/[\s\-']+/g, '_').replace(/[^A-Za-z0-9_]/g, '');
+let emGroups = [];
+$('#emName').addEventListener('click', e => run(e.currentTarget, async () => {
+  const ids = [...new Set(S.pages.map(p => p.s))];
+  emGroups = [];
+  for (const [n, id] of ids.entries()) {
+    const pages = S.pages.filter(p => p.s === id), p0 = pages[0];
+    say(`Lecture de la feuille ${n + 1}/${ids.length} : ${S.src[id].name}…`);
+    let txt = await textHeader(p0), how = 'lu sur la feuille', turn = 0;
+    if (!/LANGUE|JOURN|FORMATION/i.test(plain(txt))) {
+      try {
+        const o = await ocrHeader(p0);
+        if (o) { txt = o.text; turn = o.turn; how = 'lu sur le scan'; } else how = 'scan illisible';
+      } catch (err) { console.error(err); how = 'lecture du scan impossible ici (essayez la version GitHub)'; }
+    }
+    const h = parseHeader(txt);
+    const L = h.langs.map((l, k) => l || (k === 0 ? $('#emL1').value.trim() : $('#emL2').value.trim())).filter(Boolean).map(l => capW(plain(l)));
+    const parts = [h.date || 'AAAA_MM_JJ', h.jour || 'J?', $('#emCentre').value.trim() || 'CENTRE', ...L];
+    const name = parts.map(slug).filter(Boolean).join('_');
+    if (turn && $('#emRot').checked) for (const p of pages) for (let r = 0; r < turn / 90; r++) rotate(p);
+    emGroups.push({ id, name, ok: !!(h.date && h.jour && L.length), how, thumb: p0.thumb });
+  }
+  emDraw(); render();
+  const bad = emGroups.filter(g => !g.ok).length;
+  say(`${emGroups.length} nom(s) proposé(s).` + (bad ? ` ${bad} à vérifier (en rouge) : complétez le nom à la main.` : ' Vérifiez, puis téléchargez.'));
+}));
+function emDraw() {
+  $('#emList').innerHTML = emGroups.map((g, k) => `<div class="emi${g.ok ? '' : ' warn'}"><img alt="" src="${g.thumb || ''}"><div>
+    <input data-k="${k}" value="${esc(g.name)}" aria-label="Nom du fichier ${k + 1}" spellcheck="false"><small>${esc(S.src[g.id].name)} · ${esc(g.how)}</small></div></div>`).join('');
+  $('#emDlRow').hidden = !emGroups.length;
+}
+$('#emList').addEventListener('input', e => { const k = e.target.dataset.k; if (k != null) emGroups[k].name = e.target.value; });
+$('#emDl').addEventListener('click', e => run(e.currentTarget, async () => {
+  const fmt = $('#emFmt').value, files = [], seen = {};
+  for (const g of emGroups) {
+    const pages = S.pages.filter(p => p.s === g.id); if (!pages.length) continue;
+    let nm = slug(g.name) || 'feuille';
+    seen[nm] = (seen[nm] || 0) + 1; if (seen[nm] > 1) nm += '_' + seen[nm];
+    say(`Préparation de ${nm}…`);
+    const bytes = await build(pages, {});
+    files.push(fmt === 'pdf' ? [nm + '.pdf', bytes] : [nm + '.docx', (await docxBlob(await pdfjsLib.getDocument({ data: bytes }).promise)).blob]);
+  }
+  if (files.length === 1) return save(files[0][0], files[0][1]);
+  const z = new JSZip(); files.forEach(([n, d]) => z.file(n, d));
+  await save(`emargements_${files[0][0].slice(0, 10)}.zip`, await z.generateAsync({ type: 'uint8array' }));
+}));
+
 render();
 if (!window.PDFLib || !window.pdfjsLib) say('Les outils PDF n\u2019ont pas pu se charger. Vérifiez la connexion internet puis rechargez la page.');
 }
 </script>
-<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('#nom,#num,#wm,#wmode,#emL1,#emL2,#emI1n,#emI1p,#emI2n,#emI2p,#emCh,#emHd').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('#nom,#num,#wm,#wmode,#emL1,#emL2,#emI1n,#emI1p,#emI2n,#emI2p,#emCh,#emHd,#emCentre,#emRot,#emFmt').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
 </body>
 </html>
