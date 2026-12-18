@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Atelier PDF</title>
+<meta name="claude:search" content="Outil PDF dans le navigateur pour fusionner des PDF, extraire, supprimer, pivoter et réordonner des pages, et convertir des images en PDF. On dépose ses fichiers, les pages apparaissent en vignettes, puis on exporte un seul PDF ou une page par fichier en ZIP. Les fichiers ne quittent pas l'ordinateur. Proche d'iLovePDF ou Smallpdf.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#e7e4df,#171513);--panel:light-dark(#fff,#23201d);--ink:light-dark(#141210,#efeae4);--mute:light-dark(#5f5a53,#a59e95);--line:light-dark(#cfcac2,#3a3530);--acc:light-dark(#c8371e,#ea5a3f);--accInk:#fff}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Schibsted Grotesk",system-ui,sans-serif;overflow-x:clip}
+button,input{font:inherit;color:inherit}
+button{min-height:44px;padding:0 16px;border:1px solid var(--line);background:var(--panel);border-radius:6px;cursor:pointer;font-weight:500}
+button:hover:not(:disabled){border-color:var(--ink)}
+button:disabled{opacity:.45;cursor:default}
+button.go{background:var(--acc);border-color:var(--acc);color:var(--accInk);font-weight:700}
+:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+.wrap{max-width:1240px;margin:0 auto;padding:0 20px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+claude-header{display:flex;align-items:center;gap:16px;flex-wrap:wrap;padding:14px 20px;border-bottom:1px solid var(--line);background:var(--panel)}
+claude-header h1{margin:0;font-size:22px;line-height:1.05;font-weight:700}
+claude-header p{margin:0;color:var(--mute);font-size:14px;flex:1}
+</style>
+<claude-header>
+  <h1>Atelier PDF</h1>
+  <p>Fusionner, découper, pivoter, convertir des images. Tout reste sur votre ordinateur.</p>
+</claude-header>
+
+<style>
+.bar{position:sticky;top:0;z-index:5;background:var(--bg);border-bottom:1px solid var(--line)}
+.bar .wrap{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding-block:12px}
+.bar .sp{flex:1}
+.name{display:flex;align-items:center;gap:8px}
+.name input{width:13em;min-height:44px;padding:0 12px;border:1px solid var(--line);border-radius:6px;background:var(--panel);font-size:16px}
+.name label{color:var(--mute);font-size:14px}
+#stat{font-size:14px;color:var(--mute);padding-block:8px;min-height:1.6em}
+</style>
+<div class="bar">
+  <div class="wrap">
+    <button id="add" class="go">Ajouter des fichiers</button>
+    <button id="all" disabled>Tout sélectionner</button>
+    <button id="rot" disabled>Pivoter ↻</button>
+    <button id="del" disabled>Supprimer</button>
+    <button id="clr" disabled>Tout vider</button>
+    <span class="sp"></span>
+    <span class="name"><label for="nom">Nom</label><input id="nom" value="document" autocomplete="off"></span>
+    <button id="exp" class="go" disabled>Télécharger le PDF</button>
+    <button id="expSel" disabled>Exporter la sélection</button>
+    <button id="zip" disabled>1 page = 1 PDF (.zip)</button>
+  </div>
+</div>
+
+<style>
+main{padding-block:12px 40px}
+#drop{display:grid;place-items:center;text-align:center;min-height:48vh;border:2px dashed var(--line);border-radius:10px;background:var(--panel);padding:32px 20px;cursor:pointer}
+#drop.on,#grid.on{border-color:var(--acc);background:color-mix(in srgb,var(--acc) 8%,var(--panel))}
+#drop b{display:block;font-size:clamp(26px,4vw,40px);line-height:1.05;margin-bottom:10px}
+#drop span{color:var(--mute)}
+#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:14px;border:2px dashed transparent;border-radius:10px;padding:4px}
+.pg{background:var(--panel);border:2px solid var(--line);border-radius:8px;padding:8px;display:flex;flex-direction:column;gap:6px;cursor:grab;position:relative}
+.pg.sel{border-color:var(--acc);box-shadow:0 0 0 2px var(--acc)}
+.pg.drag{opacity:.4}
+.pg.over{outline:3px solid var(--acc);outline-offset:3px}
+.th{aspect-ratio:3/4;display:grid;place-items:center;background:light-dark(#f2f0ec,#1b1917);border-radius:4px;overflow:hidden}
+.th img{max-width:100%;max-height:100%;transition:transform .2s;box-shadow:0 1px 3px rgb(0 0 0/.25);background:#fff}
+.th i{font-style:normal;color:var(--mute);font-size:13px}
+.meta{display:flex;align-items:baseline;gap:6px;font-size:13px}
+.meta strong{font-size:17px}
+.meta span{color:var(--mute);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ac{display:grid;grid-template-columns:repeat(4,1fr);gap:4px}
+.ac button{padding:0;min-height:40px;font-size:16px}
+.ck{position:absolute;top:12px;left:12px;width:26px;height:26px;border-radius:50%;border:2px solid var(--acc);background:var(--panel);display:grid;place-items:center;font-size:14px;color:var(--accInk);pointer-events:none}
+.pg.sel .ck{background:var(--acc)}
+</style>
+<main class="wrap">
+  <p id="stat" aria-live="polite"></p>
+  <div id="drop" tabindex="0" role="button" aria-label="Ajouter des fichiers">
+    <div><b>Déposez vos PDF et images ici</b><span>ou cliquez pour les choisir. PDF, JPG, PNG, WEBP. Plusieurs fichiers à la fois.</span></div>
+  </div>
+  <div id="grid" hidden></div>
+  <input type="file" id="fi" accept="application/pdf,.pdf,image/*" multiple hidden>
+</main>
+
+<style>
+.how{border-top:1px solid var(--line);background:var(--panel)}
+.how .wrap{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:24px;padding-block:28px}
+.how h2{margin:0 0 4px;font-size:17px}
+.how p{margin:0;color:var(--mute);font-size:15px}
+</style>
+<section class="how">
+  <div class="wrap">
+    <div><h2>Fusionner</h2><p>Ajoutez plusieurs fichiers, glissez les pages dans l'ordre voulu, puis « Télécharger le PDF ».</p></div>
+    <div><h2>Extraire ou supprimer</h2><p>Cliquez sur des pages pour les sélectionner, puis « Exporter la sélection » ou « Supprimer ».</p></div>
+    <div><h2>Images en PDF</h2><p>Chaque image devient une page A4, orientée selon la photo, avec une petite marge.</p></div>
+    <div><h2>Confidentiel</h2><p>Aucun envoi sur internet : le traitement se fait dans votre navigateur.</p></div>
+  </div>
+</section>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script>
+{
+const $ = s => document.querySelector(s);
+const S = { src: [], pages: [], n: 0 };
+const grid = $('#grid'), drop = $('#drop'), fi = $('#fi'), stat = $('#stat');
+const esc = t => String(t).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const say = t => { stat.textContent = t; };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+let dlP = Promise.resolve(null);
+try { dlP = window.claude?.use ? window.claude.use('downloads').catch(() => null) : dlP; } catch (e) {}
+
+if (window.pdfjsLib) pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+
+const isPdf = f => f.type === 'application/pdf' || /\.pdf$/i.test(f.name);
+const loadImg = url => new Promise((ok, ko) => { const i = new Image(); i.onload = () => ok(i); i.onerror = ko; i.src = url; });
+
+async function addFiles(list) {
+  const files = [...list];
+  let skip = 0, done = 0;
+  for (const f of files) {
+    say(`Lecture de ${f.name}… (${done + 1}/${files.length})`);
+    try {
+      if (isPdf(f)) await addPdf(f);
+      else if (f.type.startsWith('image/')) await addImg(f);
+      else skip++;
+    } catch (e) {
+      console.error(e); skip++;
+    }
+    done++;
+  }
+  say(`${S.pages.length} page${S.pages.length > 1 ? 's' : ''} au total.` + (skip ? ` ${skip} fichier(s) ignoré(s) : format non pris en charge ou PDF illisible.` : ''));
+}
+
+async function addPdf(f) {
+  const bytes = new Uint8Array(await f.arrayBuffer());
+  const doc = await pdfjsLib.getDocument({ data: bytes.slice() }).promise;
+  const id = S.src.push({ name: f.name, kind: 'pdf', bytes }) - 1;
+  const mine = [];
+  for (let i = 0; i < doc.numPages; i++) {
+    const p = { k: ++S.n, s: id, i, rot: 0, sel: false, thumb: '' };
+    S.pages.push(p); mine.push(p);
+  }
+  render();
+  for (const p of mine) {
+    const pg = await doc.getPage(p.i + 1);
+    const v1 = pg.getViewport({ scale: 1 });
+    const vp = pg.getViewport({ scale: 260 / Math.max(v1.width, v1.height) });
+    const c = document.createElement('canvas');
+    c.width = Math.ceil(vp.width); c.height = Math.ceil(vp.height);
+    await pg.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
+    p.thumb = c.toDataURL('image/jpeg', .75);
+    const img = grid.querySelector(`[data-k="${p.k}"] .th`);
+    if (img) img.innerHTML = `<img alt="" src="${p.thumb}" style="transform:rotate(${p.rot}deg)">`;
+  }
+}
+
+async function addImg(f) {
+  const url = URL.createObjectURL(f);
+  const im = await loadImg(url);
+  let bytes = new Uint8Array(await f.arrayBuffer());
+  let fmt = f.type === 'image/png' ? 'png' : f.type === 'image/jpeg' ? 'jpg' : null;
+  if (!fmt) {
+    const c = document.createElement('canvas');
+    c.width = im.naturalWidth; c.height = im.naturalHeight;
+    c.getContext('2d').drawImage(im, 0, 0);
+    const b = await new Promise(r => c.toBlob(r, 'image/png'));
+    bytes = new Uint8Array(await b.arrayBuffer()); fmt = 'png';
+  }
+  const id = S.src.push({ name: f.name, kind: 'img', bytes, fmt, w: im.naturalWidth, h: im.naturalHeight }) - 1;
+  S.pages.push({ k: ++S.n, s: id, i: 0, rot: 0, sel: false, thumb: url });
+  render();
+}
+
+function render() {
+  const has = S.pages.length > 0, nSel = S.pages.filter(p => p.sel).length;
+  drop.hidden = has; grid.hidden = !has;
+  grid.innerHTML = S.pages.map((p, n) => `
+    <div class="pg${p.sel ? ' sel' : ''}" draggable="true" data-k="${p.k}">
+      <span class="ck" aria-hidden="true">${p.sel ? '✓' : ''}</span>
+      <div class="th">${p.thumb ? `<img alt="" src="${p.thumb}" style="transform:rotate(${p.rot}deg)">` : '<i>Aperçu…</i>'}</div>
+      <div class="meta"><strong>${n + 1}</strong><span title="${esc(S.src[p.s].name)}">${esc(S.src[p.s].name)}${S.src[p.s].kind === 'pdf' ? ' · p.' + (p.i + 1) : ''}</span></div>
+      <div class="ac">
+        <button data-a="l" aria-label="Déplacer avant" ${n === 0 ? 'disabled' : ''}>←</button>
+        <button data-a="r" aria-label="Pivoter">↻</button>
+        <button data-a="d" aria-label="Supprimer la page">✕</button>
+        <button data-a="g" aria-label="Déplacer après" ${n === S.pages.length - 1 ? 'disabled' : ''}>→</button>
+      </div>
+    </div>`).join('');
+  for (const id of ['all', 'clr', 'exp', 'zip']) $('#' + id).disabled = !has;
+  for (const id of ['rot', 'del', 'expSel']) $('#' + id).disabled = !nSel;
+  $('#all').textContent = has && nSel === S.pages.length ? 'Tout désélectionner' : 'Tout sélectionner';
+  $('#rot').textContent = nSel ? `Pivoter ↻ (${nSel})` : 'Pivoter ↻';
+  $('#del').textContent = nSel ? `Supprimer (${nSel})` : 'Supprimer';
+}
+
+const idx = k => S.pages.findIndex(p => p.k === +k);
+
+grid.addEventListener('click', e => {
+  const card = e.target.closest('.pg'); if (!card) return;
+  const i = idx(card.dataset.k), p = S.pages[i];
+  const a = e.target.closest('button')?.dataset.a;
+  if (a === 'r') p.rot = (p.rot + 90) % 360;
+  else if (a === 'd') S.pages.splice(i, 1);
+  else if (a === 'l' && i > 0) S.pages.splice(i - 1, 0, ...S.pages.splice(i, 1));
+  else if (a === 'g' && i < S.pages.length - 1) S.pages.splice(i + 1, 0, ...S.pages.splice(i, 1));
+  else if (!a) p.sel = !p.sel;
+  render();
+});
+
+let dragK = null;
+grid.addEventListener('dragstart', e => {
+  const c = e.target.closest('.pg'); if (!c) return;
+  dragK = c.dataset.k; c.classList.add('drag');
+  e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', dragK);
+});
+grid.addEventListener('dragend', () => { dragK = null; render(); });
+grid.addEventListener('dragover', e => {
+  e.preventDefault();
+  grid.querySelectorAll('.over').forEach(x => x.classList.remove('over'));
+  if (dragK) { e.target.closest('.pg')?.classList.add('over'); }
+  else grid.classList.add('on');
+});
+grid.addEventListener('dragleave', e => { if (!grid.contains(e.relatedTarget)) grid.classList.remove('on'); });
+grid.addEventListener('drop', e => {
+  e.preventDefault(); grid.classList.remove('on');
+  if (!dragK) { if (e.dataTransfer.files.length) addFiles(e.dataTransfer.files); return; }
+  const tgt = e.target.closest('.pg');
+  const from = idx(dragK), [p] = S.pages.splice(from, 1);
+  let to = tgt ? idx(tgt.dataset.k) : S.pages.length;
+  if (to < 0) to = S.pages.length;
+  if (tgt && from <= to && tgt.dataset.k !== dragK) to++;
+  S.pages.splice(to, 0, p); dragK = null; render();
+});
+
+drop.addEventListener('click', () => fi.click());
+drop.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fi.click(); } });
+drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('on'); });
+drop.addEventListener('dragleave', () => drop.classList.remove('on'));
+drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('on'); addFiles(e.dataTransfer.files); });
+$('#add').addEventListener('click', () => fi.click());
+fi.addEventListener('change', () => { addFiles(fi.files).finally(() => { fi.value = ''; }); });
+
+$('#all').addEventListener('click', () => { const v = !S.pages.every(p => p.sel); S.pages.forEach(p => p.sel = v); render(); });
+$('#rot').addEventListener('click', () => { S.pages.forEach(p => { if (p.sel) p.rot = (p.rot + 90) % 360; }); render(); });
+$('#del').addEventListener('click', () => { S.pages = S.pages.filter(p => !p.sel); render(); say(`${S.pages.length} page(s) restante(s).`); });
+$('#clr').addEventListener('click', () => { S.pages = []; S.src = []; render(); say('Tout a été vidé.'); });
+
+async function build(pages) {
+  const { PDFDocument, degrees } = PDFLib;
+  const out = await PDFDocument.create(), cache = {};
+  for (const p of pages) {
+    const s = S.src[p.s];
+    if (s.kind === 'pdf') {
+      cache[p.s] ??= await PDFDocument.load(s.bytes, { ignoreEncryption: true });
+      const [cp] = await out.copyPages(cache[p.s], [p.i]);
+      cp.setRotation(degrees((cp.getRotation().angle + p.rot) % 360));
+      out.addPage(cp);
+    } else {
+      const im = s.fmt === 'png' ? await out.embedPng(s.bytes) : await out.embedJpg(s.bytes);
+      const land = s.w > s.h, W = land ? 842 : 595, H = land ? 595 : 842, m = 28;
+      const k = Math.min((W - 2 * m) / s.w, (H - 2 * m) / s.h), w = s.w * k, h = s.h * k;
+      const pg = out.addPage([W, H]);
+      pg.drawImage(im, { x: (W - w) / 2, y: (H - h) / 2, width: w, height: h });
+      pg.setRotation(degrees(p.rot));
+    }
+  }
+  return out.save();
+}
+
+const base = () => ($('#nom').value.trim().replace(/\.pdf$/i, '').replace(/[^\p{L}\p{N} ._-]/gu, '') || 'document');
+
+async function save(filename, data) {
+  const dl = await Promise.race([dlP, sleep(1500).then(() => null)]);
+  if (dl) {
+    try { await dl.save({ filename, data }); say(`« ${filename} » enregistré.`); }
+    catch (e) {
+      const c = e?.code;
+      say(c === 'declined' ? 'Téléchargement annulé.' : c === 'rate_limited' ? 'Une fenêtre de téléchargement est déjà ouverte : réessayez dans un instant.' : 'Le téléchargement n\u2019est pas possible dans cette vue. Ouvrez la page dans un navigateur sur ordinateur.');
+    }
+    return;
+  }
+  try {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([data], { type: /\.zip$/.test(filename) ? 'application/zip' : 'application/pdf' }));
+    a.download = filename; document.body.append(a); a.click(); a.remove();
+    say(`« ${filename} » prêt.`);
+  } catch (e) { say('Le téléchargement n\u2019est pas possible dans cette vue.'); }
+}
+
+async function run(btn, fn) {
+  const t = btn.textContent; btn.disabled = true; btn.textContent = 'Préparation…';
+  try { await fn(); } catch (e) { console.error(e); say('Erreur pendant la création du fichier. Un des PDF est peut-être protégé ou endommagé.'); }
+  btn.textContent = t; render();
+}
+
+$('#exp').addEventListener('click', e => run(e.currentTarget, async () => save(base() + '.pdf', await build(S.pages))));
+$('#expSel').addEventListener('click', e => run(e.currentTarget, async () => save(base() + '-extrait.pdf', await build(S.pages.filter(p => p.sel)))));
+$('#zip').addEventListener('click', e => run(e.currentTarget, async () => {
+  const z = new JSZip(), list = S.pages, w = String(list.length).length;
+  for (let i = 0; i < list.length; i++) {
+    say(`Page ${i + 1}/${list.length}…`);
+    z.file(`${base()}-page-${String(i + 1).padStart(w, '0')}.pdf`, await build([list[i]]));
+  }
+  await save(base() + '-pages.zip', await z.generateAsync({ type: 'uint8array' }));
+}));
+
+render();
+if (!window.PDFLib || !window.pdfjsLib) say('Les outils PDF n\u2019ont pas pu se charger. Vérifiez la connexion internet puis rechargez la page.');
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('#nom').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>
