@@ -75,6 +75,45 @@ claude-header p{margin:0;color:var(--mute);font-size:14px;flex:1}
   </div>
 </div>
 
+
+<style>
+.em{background:light-dark(#f4efe6,#1d1a17);border-bottom:1px solid var(--line)}
+.em details{padding-block:4px}
+.em summary{cursor:pointer;font-weight:700;padding:12px 0;font-size:17px;list-style-position:inside}
+.em summary span{font-weight:400;color:var(--mute);font-size:14px;margin-left:8px}
+.emg{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr));gap:10px 14px;padding-bottom:12px}
+.emg label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--mute)}
+.emg input[type=text]{min-height:44px;padding:0 12px;border:1px solid var(--line);border-radius:6px;background:var(--panel);font-size:16px;color:var(--ink);width:100%}
+.emrow{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding-bottom:16px}
+.emrow .fld input{width:22px;height:22px;accent-color:var(--acc)}
+.em h3{grid-column:1/-1;margin:6px 0 0;font-size:14px}
+</style>
+<section class="em">
+  <div class="wrap">
+    <details id="emBox">
+      <summary>Remplir les feuilles d'émargement OFII<span>formateur, interprètes et langues, sur toutes les feuilles d'un coup</span></summary>
+      <div class="emg">
+        <h3>Formateur</h3>
+        <label>Nom<input type="text" id="emNom" list="emTrain" autocomplete="off" placeholder="ex. RIMBAUX"></label>
+        <label>Prénom<input type="text" id="emPre" autocomplete="off" placeholder="ex. Claude"></label>
+        <datalist id="emTrain"></datalist>
+        <h3>Langues (si elles ne sont pas déjà écrites sur la feuille)</h3>
+        <label>Langue 1<input type="text" id="emL1" autocomplete="off" placeholder="ex. Peul"></label>
+        <label>Langue 2<input type="text" id="emL2" autocomplete="off" placeholder="ex. Arménien"></label>
+        <h3>Interprètes (facultatif)</h3>
+        <label>Interprète 1 : nom<input type="text" id="emI1n" autocomplete="off"></label>
+        <label>Interprète 1 : prénom<input type="text" id="emI1p" autocomplete="off"></label>
+        <label>Interprète 2 : nom<input type="text" id="emI2n" autocomplete="off"></label>
+        <label>Interprète 2 : prénom<input type="text" id="emI2p" autocomplete="off"></label>
+      </div>
+      <div class="emrow">
+        <label class="fld"><input type="checkbox" id="emCh" checked> Charte signée : « oui » pour les interprètes</label>
+        <label class="fld"><input type="checkbox" id="emHd" checked> Écrire aussi les langues dans l'en-tête si la case est vide</label>
+        <button id="emGo" class="go" disabled>Remplir les feuilles</button>
+      </div>
+    </details>
+  </div>
+</section>
 <style>
 main{padding-block:6px 40px}
 #drop{display:grid;place-items:center;text-align:center;min-height:44vh;border:2px dashed var(--line);border-radius:10px;background:var(--panel);padding:32px 20px;cursor:pointer}
@@ -331,7 +370,7 @@ function render() {
         <button data-a="g" aria-label="Déplacer après" ${n === S.pages.length - 1 ? 'disabled' : ''}>→</button>
       </div>
     </div>`).join('');
-  for (const id of ['all', 'clr', 'exp', 'zip', 'toWord', 'toJpg']) $('#' + id).disabled = !has;
+  for (const id of ['all', 'clr', 'exp', 'zip', 'toWord', 'toJpg', 'emGo']) $('#' + id).disabled = !has;
   for (const id of ['rot', 'del', 'expSel']) $('#' + id).disabled = !nSel;
   $('#all').textContent = has && nSel === S.pages.length ? 'Tout désélectionner' : 'Tout sélectionner';
   $('#rot').textContent = nSel ? `Pivoter ↻ (${nSel})` : 'Pivoter ↻';
@@ -1038,10 +1077,110 @@ $('#toWord').addEventListener('click', e => run(e.currentTarget, async () => {
   if (scans) say(stat.textContent + ` ${scans} page(s) scannée(s) gardée(s) en image : il n\u2019y a pas de texte à récupérer dessus.`);
 }));
 
+
+/* ---------- Feuilles d'émargement OFII ---------- */
+const norm = t => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/\s+/g, ' ').trim();
+const capW = t => t.toLowerCase().replace(/(^|[\s-])(\p{L})/gu, (m, a, b) => a + b.toUpperCase());
+const meas = (() => { const g = document.createElement('canvas').getContext('2d'); return (t, sz) => { g.font = `${sz}px Helvetica, Arial, sans-serif`; return g.measureText(t).width; }; })();
+const EMF = ['emNom', 'emPre', 'emL1', 'emL2', 'emI1n', 'emI1p', 'emI2n', 'emI2p'];
+let emStore = { trainers: [], interp: {} };
+try { emStore = { ...emStore, ...JSON.parse(localStorage.getItem('atelierpdf.em') || '{}') }; } catch (e) {}
+const emSave = () => { try { localStorage.setItem('atelierpdf.em', JSON.stringify(emStore)); } catch (e) {} };
+function emList() { $('#emTrain').innerHTML = emStore.trainers.map(t => `<option value="${esc(t.nom)}">${esc(t.nom + ' ' + t.pre)}</option>`).join(''); }
+emList();
+if (emStore.last) { $('#emNom').value = emStore.last.nom || ''; $('#emPre').value = emStore.last.pre || ''; }
+$('#emNom').addEventListener('change', () => {
+  const t = emStore.trainers.find(t => norm(t.nom) === norm($('#emNom').value));
+  if (t && !$('#emPre').value.trim()) $('#emPre').value = t.pre;
+  else if (t) $('#emPre').value = t.pre;
+});
+for (const n of [1, 2]) $('#emL' + n).addEventListener('change', () => {
+  const k = norm($('#emL' + n).value), i = emStore.interp[k];
+  if (i && !$(`#emI${n}n`).value.trim()) { $(`#emI${n}n`).value = i.nom; $(`#emI${n}p`).value = i.pre; }
+});
+
+async function sheetInfo(p) {
+  const pg = await S.src[p.s].doc.getPage(p.i + 1), vp = pg.getViewport({ scale: 1, rotation: Rof(p) });
+  const tc = await pg.getTextContent(), U = pdfjsLib.Util, it = [];
+  for (const x of tc.items) {
+    if (!('str' in x) || !x.str.trim()) continue;
+    const t = U.transform(vp.transform, x.transform);
+    if (Math.abs(t[1]) > Math.abs(t[0]) * .2 || t[0] <= 0) continue;
+    it.push({ s: x.str, n: norm(x.str), x: t[4], y: t[5], w: x.width, sz: Math.hypot(t[2], t[3]) });
+  }
+  const head = it.find(t => t.n.startsWith('INTERVENANTS'));
+  if (!head) return null;
+  const onRow = (y, tol = 4) => it.filter(t => Math.abs(t.y - y) < tol);
+  const hdr = onRow(head.y);
+  const col = re => { const h = hdr.find(t => re.test(t.n)); return h ? h.x + h.w / 2 : null; };
+  const cols = { nom: col(/^NOM$/), pre: col(/^PRENOM$/), lang: col(/^LANGUE$/), charte: col(/^CHARTE/) };
+  const centers = Object.values(cols).filter(v => v != null).sort((a, b) => a - b);
+  const row = re => it.find(t => t.y > head.y && re.test(t.n));
+  const rows = { f: row(/^FORMATEUR/), i1: row(/^INTERPRETE ?1/), i2: row(/^INTERPRETE ?2/) };
+  const cellEmpty = (r, cx) => {
+    if (!r || cx == null) return false;
+    const k = centers.indexOf(cx), lo = k > 0 ? (centers[k - 1] + cx) / 2 : cx - 60, hi = k < centers.length - 1 ? (centers[k + 1] + cx) / 2 : cx + 60;
+    return !onRow(r.y).some(t => t !== r && t.x < hi && t.x + t.w > lo);
+  };
+  const langs = [1, 2].map(n => {
+    const lab = it.find(t => new RegExp(`^LANGUE ${n} COMMANDEE`).test(t.n));
+    if (!lab) return null;
+    const val = onRow(lab.y, 7).filter(t => t.x > lab.x + lab.w - 2 && t !== lab).sort((a, b) => a.x - b.x);
+    const vx = (it.find(t => /^NOM DU CENTRE/.test(t.n)) && onRow(it.find(t => /^NOM DU CENTRE/.test(t.n)).y).find(t => !/^NOM DU CENTRE/.test(t.n))?.x) || lab.x + lab.w + 50;
+    return { lab, value: val.map(t => t.s).join(' ').replace(/^:\s*/, '').trim(), vx };
+  });
+  return { cols, rows, cellEmpty, langs, sz: head.sz || 10 };
+}
+
+$('#emGo').addEventListener('click', e => run(e.currentTarget, async () => {
+  const v = Object.fromEntries(EMF.map(id => [id, $('#' + id).value.trim()]));
+  if (v.emNom) {
+    const t = emStore.trainers.find(t => norm(t.nom) === norm(v.emNom));
+    if (t) t.pre = v.emPre; else emStore.trainers.push({ nom: v.emNom, pre: v.emPre });
+    emStore.last = { nom: v.emNom, pre: v.emPre };
+  }
+  for (const n of [1, 2]) if (v['emL' + n] && v[`emI${n}n`]) emStore.interp[norm(v['emL' + n])] = { nom: v[`emI${n}n`], pre: v[`emI${n}p`] };
+  emSave(); emList();
+  const pages = S.pages.some(p => p.sel) ? S.pages.filter(p => p.sel) : S.pages;
+  let done = 0, skipped = 0;
+  for (const p of pages) {
+    const I = await sheetInfo(p);
+    if (!I) { skipped++; continue; }
+    p.ann = p.ann.filter(a => !a.auto);
+    const sz = Math.min(11, Math.max(8, I.sz));
+    const put = (text, cx, r, upper) => {
+      if (!text || !r || cx == null || !I.cellEmpty(r, cx)) return;
+      const t = upper ? text.toUpperCase() : text;
+      p.ann.push({ id: ++S.a, auto: true, t: 'text', text: t, size: sz, color: '#000000', x: cx - meas(t, sz) / 2, y: r.y - sz * .9, bw: meas(t, sz), bh: sz * 1.2 });
+    };
+    const L = [1, 2].map(n => I.langs[n - 1]?.value || v['emL' + n]);
+    put(v.emNom, I.cols.nom, I.rows.f, true);
+    put(v.emPre, I.cols.pre, I.rows.f);
+    [I.rows.i1, I.rows.i2].forEach((r, k) => {
+      const n = k + 1;
+      if (!L[k]) return;
+      put(v[`emI${n}n`], I.cols.nom, r, true);
+      put(v[`emI${n}p`], I.cols.pre, r);
+      put(capW(L[k]), I.cols.lang, r);
+      if ($('#emCh').checked) put('oui', I.cols.charte, r);
+    });
+    if ($('#emHd').checked) I.langs.forEach((g, k) => {
+      if (g && !g.value && v['emL' + (k + 1)]) {
+        const t = v['emL' + (k + 1)].toUpperCase();
+        p.ann.push({ id: ++S.a, auto: true, t: 'text', text: t, size: sz, color: '#000000', x: g.vx, y: g.lab.y - sz * .9, bw: meas(t, sz), bh: sz * 1.2 });
+      }
+    });
+    done++;
+  }
+  render();
+  say(done ? `${done} feuille${done > 1 ? 's' : ''} d'émargement complétée${done > 1 ? 's' : ''}. Vérifiez avec ✎, puis « Télécharger le PDF ».` + (skipped ? ` ${skipped} page(s) ignorée(s) : ce ne sont pas des feuilles d'émargement.` : '')
+    : 'Aucune feuille d\u2019émargement OFII reconnue (tableau « Intervenants FC » introuvable).');
+}));
+
 render();
 if (!window.PDFLib || !window.pdfjsLib) say('Les outils PDF n\u2019ont pas pu se charger. Vérifiez la connexion internet puis rechargez la page.');
 }
 </script>
-<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('#nom,#num,#wm,#wmode').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('#nom,#num,#wm,#wmode,#emL1,#emL2,#emI1n,#emI1p,#emI2n,#emI2p,#emCh,#emHd').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
 </body>
 </html>
